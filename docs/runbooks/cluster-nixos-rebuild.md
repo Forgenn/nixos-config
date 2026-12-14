@@ -43,12 +43,21 @@ For each node:
 1. **Pull and build, don't switch.**
 
    ```bash
-   ssh <node> 'cd /etc/nixos && git pull --ff-only && nixos-rebuild boot --flake .#<node>'
+   ssh -t <node> 'cd /etc/nixos && git pull --ff-only && sudo nixos-rebuild boot --flake .#<node>'
    ```
 
    `boot`, not `switch`: it stages the new generation for next boot without
    restarting services under a live etcd member. A `switch` can restart
    networking or containerd beneath a running k3s.
+
+   `sudo` is required: the final step swaps `/nix/var/nix/profiles/system`, and
+   unprivileged it dies at
+   `"...system-N-link.tmp-..." -> "/nix/store/...": Permission denied` —
+   after a fully successful build (hit on katsuragi, 2026-12 fleet rebuild).
+   `ssh -t` allocates the tty sudo needs to prompt; without it, non-interactive
+   sudo fails with "a terminal is required". If root's git then refuses the
+   checkout ("detected dubious ownership"), run
+   `sudo git config --global --add safe.directory /etc/nixos` once per node.
 
 2. **Drain.**
 
@@ -232,7 +241,7 @@ instead; the snapshots are in S3 (`--etcd-s3`).
 
    1. On main, remove the `founding` line again. Stage the build without
       switching:
-      `ssh dubois 'cd /etc/nixos && git pull --ff-only && nixos-rebuild boot --flake .#dubois'`.
+      `ssh -t dubois 'cd /etc/nixos && git pull --ff-only && sudo nixos-rebuild boot --flake .#dubois'`.
    2. Remove the bootstrap manifest from the running system, so that k3s does
       not re-create the CR:
       `ssh dubois 'sudo rm /var/lib/rancher/k3s/server/manifests/argocd.yaml'`.
