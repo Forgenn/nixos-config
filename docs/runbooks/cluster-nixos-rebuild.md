@@ -19,7 +19,7 @@ Renovate PR before merging it: that fetch list names what actually moves.
 Check the current gap on each node:
 
 ```bash
-ssh dubois 'readlink -f /run/current-system; readlink -f /run/booted-system'
+ssh ntb@dubois.home 'readlink -f /run/current-system; readlink -f /run/booted-system'
 ```
 
 If those differ, the node has been rebuilt but not rebooted — it is running
@@ -43,12 +43,21 @@ For each node:
 1. **Pull and build, don't switch.**
 
    ```bash
-   ssh <node> 'cd /etc/nixos && git pull --ff-only && nixos-rebuild boot --flake .#<node>'
+   ssh -t ntb@<node>.home 'cd /etc/nixos && git pull --ff-only && sudo nixos-rebuild boot --flake .#<node>'
    ```
 
    `boot`, not `switch`: it stages the new generation for next boot without
    restarting services under a live etcd member. A `switch` can restart
    networking or containerd beneath a running k3s.
+
+   `sudo` is required: the final step swaps `/nix/var/nix/profiles/system`, and
+   unprivileged it dies at
+   `"...system-N-link.tmp-..." -> "/nix/store/...": Permission denied` —
+   after a fully successful build (hit on katsuragi, 2026-12 fleet rebuild).
+   `ssh -t` allocates the tty sudo needs to prompt; without it, non-interactive
+   sudo fails with "a terminal is required". If root's git then refuses the
+   checkout ("detected dubious ownership"), run
+   `sudo git config --global --add safe.directory /etc/nixos` once per node.
 
 2. **Drain.**
 
@@ -59,7 +68,7 @@ For each node:
 3. **Reboot and wait.**
 
    ```bash
-   ssh <node> 'sudo reboot'
+   ssh -t ntb@<node>.home 'sudo reboot'
    kubectl get nodes -w
    ```
 
@@ -68,7 +77,7 @@ For each node:
    ```bash
    kubectl get nodes                      # every node Ready
    kubectl -n kube-system get pods        # no CrashLoopBackOff
-   ssh <node> 'sudo k3s kubectl get --raw /readyz?verbose'
+   ssh -t ntb@<node>.home 'sudo k3s kubectl get --raw /readyz?verbose'
    ```
 
    Longhorn also needs to settle — replicas rebuild after a node returns:
@@ -98,7 +107,7 @@ that is the fastest recovery and it needs no working network on the node.
 To roll back deliberately once you are in:
 
 ```bash
-ssh <node> 'sudo nixos-rebuild switch --rollback'
+ssh -t ntb@<node>.home 'sudo nixos-rebuild switch --rollback'
 ```
 
 ## dubois: founding a cluster vs rejoining one
@@ -137,7 +146,7 @@ server until dubois is back.
 1. **Check the survivors.** Both must be Ready:
 
    ```bash
-   ssh cuno 'sudo k3s kubectl get nodes'
+   ssh -t ntb@cuno.home 'sudo k3s kubectl get nodes'
    ```
 
 2. **Remove the old dubois from the cluster.** Deleting the Node object makes
@@ -146,13 +155,13 @@ server until dubois is back.
    ([node registration](https://docs.k3s.io/architecture#how-agent-node-registration-works)):
 
    ```bash
-   ssh cuno 'sudo k3s kubectl delete node dubois'
+   ssh -t ntb@cuno.home 'sudo k3s kubectl delete node dubois'
    ```
 
    Then check that etcd lists exactly two members, cuno and katsuragi:
 
    ```bash
-   ssh cuno 'sudo nix shell nixpkgs#etcd -c etcdctl \
+   ssh -t ntb@cuno.home 'sudo nix shell nixpkgs#etcd -c etcdctl \
      --endpoints https://127.0.0.1:2379 \
      --cacert /var/lib/rancher/k3s/server/tls/etcd/server-ca.crt \
      --cert /var/lib/rancher/k3s/server/tls/etcd/client.crt \
@@ -173,7 +182,7 @@ server until dubois is back.
    member, and it would make k3s skip the join:
 
    ```bash
-   ssh dubois 'sudo systemctl stop k3s; sudo mv /var/lib/rancher/k3s/server/db /var/lib/rancher/k3s/server/db.old-$(date +%s)'
+   ssh -t ntb@dubois.home 'sudo systemctl stop k3s; sudo mv /var/lib/rancher/k3s/server/db /var/lib/rancher/k3s/server/db.old-$(date +%s)'
    ```
 
 5. **Build and boot.** Use `nixos-install --flake .#dubois` on a reinstall, or
@@ -182,7 +191,7 @@ server until dubois is back.
 6. **Verify that dubois joined and did not found a new cluster.**
 
    ```bash
-   ssh dubois 'journalctl -u k3s -b | grep -E "Managed etcd cluster"'
+   ssh ntb@dubois.home 'journalctl -u k3s -b | grep -E "Managed etcd cluster"'
    ```
 
    `Managed etcd cluster not yet initialized` means k3s took the join path.
@@ -232,10 +241,10 @@ instead; the snapshots are in S3 (`--etcd-s3`).
 
    1. On main, remove the `founding` line again. Stage the build without
       switching:
-      `ssh dubois 'cd /etc/nixos && git pull --ff-only && nixos-rebuild boot --flake .#dubois'`.
+      `ssh -t ntb@dubois.home 'cd /etc/nixos && git pull --ff-only && sudo nixos-rebuild boot --flake .#dubois'`.
    2. Remove the bootstrap manifest from the running system, so that k3s does
       not re-create the CR:
-      `ssh dubois 'sudo rm /var/lib/rancher/k3s/server/manifests/argocd.yaml'`.
+      `ssh -t ntb@dubois.home 'sudo rm /var/lib/rancher/k3s/server/manifests/argocd.yaml'`.
    3. Release the helm-controller's hold, then delete the CR:
 
       ```bash
