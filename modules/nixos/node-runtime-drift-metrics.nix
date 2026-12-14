@@ -135,6 +135,15 @@ let
         printf 'node_generation_running_differs_from_profile %s\n' "$(generation_differs "$profile" "$running")"
       } > "$tmp_file"
 
+      # mktemp creates 0600, and node-exporter (the DaemonSet in namespace
+      # monitoring) runs as uid 65534 with no root privileges: a root-owned 0600 file
+      # makes every scrape fail with "permission denied" and fires
+      # NodeTextFileCollectorScrapeError on that node (first seen on katsuragi
+      # 2026-12-14, the first node rebuilt with this unit). The content is version
+      # strings only -- nothing sensitive -- so world-readable is correct. Note the
+      # DirectoryOrCreate kubelet mount in gitops-cluster ignores fsGroup, so the
+      # perms on the file are the only gate.
+      chmod 0644 "$tmp_file"
       mv "$tmp_file" "$out_file"
       trap - EXIT
 
