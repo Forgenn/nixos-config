@@ -145,7 +145,8 @@ in
       "--etcd-s3-config-secret=etcd-s3-backup-config"
       "--etcd-snapshot-schedule-cron=0 */6 * * *"
       "--etcd-snapshot-retention=10"
-    ] ++ import ../k3s-leader-election-flags.nix;
+    ] ++ import ../k3s-leader-election-flags.nix
+      ++ import ../k3s-kubelet-reservation-flags.nix;
 
     # K3s will write the manifests defined in democraticCsiConfig.manifests
     # to /var/lib/rancher/k3s/server/manifests/.
