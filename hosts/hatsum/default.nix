@@ -62,6 +62,9 @@
   services.xserver.videoDrivers = [ "amdgpu" ];
   hardware.amdgpu.initrd.enable = true;
   boot.initrd.kernelModules = [ "amdgpu" ];
+  # Mirrors as-pm: latest mainline kernel for current amdgpu (RX 5700 XT)
+  # fixes/perf, instead of the default 26.05 linuxPackages.
+  boot.kernelPackages = pkgs.linuxPackages_latest;
 
   # Set your time zone.
   time.timeZone = "Europe/Madrid";
