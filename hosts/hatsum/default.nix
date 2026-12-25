@@ -62,9 +62,12 @@
   services.xserver.videoDrivers = [ "amdgpu" ];
   hardware.amdgpu.initrd.enable = true;
   boot.initrd.kernelModules = [ "amdgpu" ];
-  # Mirrors as-pm: latest mainline kernel for current amdgpu (RX 5700 XT)
-  # fixes/perf, instead of the default 26.05 linuxPackages.
-  boot.kernelPackages = pkgs.linuxPackages_latest;
+  # Stay on 6.18 LTS. Both boots on 7.3.10 (2026-12-24) ended in amdgpu page
+  # faults -> gfx ring timeout -> failed ring reset on this RX 5700 XT (Navi10).
+  # 6.18.70 with the same Mesa and firmware has been stable. Retest before 7.x.
+  boot.kernelPackages = pkgs.linuxPackages_6_18;
+  # NTSync for Proton 11+
+  boot.kernelModules = [ "ntsync" ];
 
   # Set your time zone.
   time.timeZone = "Europe/Madrid";
