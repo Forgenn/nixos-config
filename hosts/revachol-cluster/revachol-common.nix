@@ -94,6 +94,53 @@
     '';
   };
 
+  # Third quieting lever (2026-12-28): amd-pstate EPP -> balance_power.
+  #
+  # With boost off the nodes idle at k10temp ~49-51 C -- right at the EC's
+  # 49 C fan-off floor: katsuragi dips below it and goes fanless, cuno and
+  # dubois sit 1-2 C above it and run the minimum fan (~600 rpm). The
+  # kernel-default EPP (balance_performance) biases frequency ramps toward
+  # performance even at idle; balance_power is the standard choice for
+  # always-on boxes and typically saves a few watts at idle -- roughly the
+  # 2 C that decides which side of that floor a node idles on. Sustained
+  # throughput is barely affected: boost is already off and the governor
+  # still ramps all cores under load; what changes is how eagerly clocks
+  # are held up for tiny blips.
+  #
+  # Same contract as cpu-boost-off: fail loud into `systemctl --failed`
+  # when the EPP sysfs files are missing (cpufreq driver not in
+  # amd-pstate active mode) or a write does not stick. Revert: git revert
+  # + switch, or echo balance_performance into the files by hand.
+  systemd.services.cpu-epp-quiet = {
+    description = "Set amd-pstate EPP to balance_power (less idle heat, cooler fan bands)";
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      if [ ! -e /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference ]; then
+        echo "cpu-epp-quiet: EPP sysfs missing -- is the cpufreq driver amd-pstate (active)?" >&2
+        exit 1
+      fi
+      n=0
+      for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference; do
+        if [ ! -w "$f" ]; then
+          echo "cpu-epp-quiet: $f is not writable" >&2
+          exit 1
+        fi
+        echo balance_power > "$f"
+        readback=$(cat "$f")
+        if [ "$readback" != "balance_power" ]; then
+          echo "cpu-epp-quiet: EPP write failed at $f (readback: $readback)" >&2
+          exit 1
+        fi
+        n=$((n + 1))
+      done
+      echo "cpu-epp-quiet: EPP = balance_power on $n CPUs"
+    '';
+  };
+
   # Previously pinned+compiled a custom 6.17 from source to work around an NFS xattr
   # regression present from 6.12.44 onward (https://bbs.archlinux.org/viewtopic.php?id=307804).
   # `linux_6_16` was removed from nixpkgs (EOL upstream) as of the 26.05 bump, and the fix
