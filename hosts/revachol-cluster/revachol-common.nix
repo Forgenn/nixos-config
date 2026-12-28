@@ -23,7 +23,76 @@
     # silent -- the mismatch that wedged every Longhorn attach on dubois on
     # 2026-11-27. See docs/runbooks/node-runtime-drift.md.
     ../../modules/nixos/node-runtime-drift-metrics.nix
+    # Quiet fan curve for the ITE IT5570E EC on these GMKtec M5 Plus nodes
+    # (vendored, provenance and safety rails in
+    # modules/nixos/gmktec-fan-control/README.md) and fan-state telemetry
+    # for node-exporter (gmktec-fan-metrics.nix).
+    ../../modules/nixos/gmktec-fan-control/module.nix
+    ../../modules/nixos/gmktec-fan-metrics.nix
   ];
+
+  # WHY THE FAN CURVE: the three cluster nodes are GMKtec M5 Plus mini PCs
+  # (Ryzen 7 5825U) whose fan is driven entirely by the ITE IT5570E EC --
+  # Linux sees no fan at all (no hwmon pwm*, no ACPI fan object), and the
+  # stock EC curve holds ~1300-2700 rpm across the 49-74 C band where these
+  # CPUs sit under normal cluster load, so all three nodes ran their fans at
+  # permanently audible speeds. Measured 2026-12-28: k10temp 47-62 C at
+  # idle/normal load (82 C 24h peak on cuno during a load wave), which puts
+  # the EC in curve levels 1-4 = ~1300-2700 rpm.
+  #
+  # The module drops the idle-band duties from 45/54/73/91 (~1300-2700 rpm)
+  # to 25/32/40/50 (~600-1500 rpm) and leaves the >74 C steps at factory
+  # values, so sustained-load cooling is unchanged -- upstream measured zero
+  # CPU-temperature change from lowering the mid band (the chassis is
+  # heatsink-limited, not airflow-limited; the extra rpm was pure noise).
+  # The service re-applies the curve every 60 s (the EC reloads its factory
+  # table on resume) and a power cycle restores the factory curve entirely,
+  # so nothing here can wedge a node. Rollout staging is free: `nh os switch`
+  # runs per node -- switch katsuragi first, check `systemctl status
+  # gmktec-fan-control` and node_fan_rpm in Grafana, then dubois and cuno.
+  hardware.gmktecFanControl.enable = true;
+
+  # Second half of the quieting: stop feeding the fan curve boost spikes.
+  # Disabling AMD boost takes single-thread bursts from 4.5 GHz down to the
+  # ~3.5 GHz all-core ceiling: community measurements on GMKtec M-series
+  # report idle k10temp dropping ~47 -> 35-40 C and load peaks ~90 -> 55-65 C,
+  # which keeps the CPU inside the quietest fan band almost always. For
+  # k3s/Longhorn the burst premium is noise, not throughput -- sustained
+  # all-core clocks are unaffected.
+  #
+  # Fail-loud by design: if /sys/.../cpufreq/boost is missing (no cpufreq
+  # driver) or the write does not stick, the unit lands in `systemctl
+  # --failed`, and gmktec-fan-metrics exports the state as
+  # node_cpu_boost_enabled (alerted as NodeCpuBoostEnabled in gitops
+  # infra/monitoring/fan-thermal-alerts.yaml).
+  #
+  # Reverting: `git revert` + `nh os switch` only stops re-applying the
+  # value -- the sysfs setting is volatile but survives a switch, so
+  # re-enable immediately with:
+  #   echo 1 | sudo tee /sys/devices/system/cpu/cpufreq/boost
+  # (or just reboot onto the reverted generation).
+  systemd.services.cpu-boost-off = {
+    description = "Disable AMD CPU boost (keeps GMKtec M5 Plus fans in their lowest band)";
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      f=/sys/devices/system/cpu/cpufreq/boost
+      if [ ! -w "$f" ]; then
+        echo "cpu-boost-off: $f is missing or not writable -- is a cpufreq driver loaded?" >&2
+        exit 1
+      fi
+      echo 0 > "$f"
+      readback=$(cat "$f")
+      if [ "$readback" != "0" ]; then
+        echo "cpu-boost-off: disabling boost failed (readback: $readback)" >&2
+        exit 1
+      fi
+      echo "cpu-boost-off: CPU boost disabled (sysfs readback 0)"
+    '';
+  };
 
   # Previously pinned+compiled a custom 6.17 from source to work around an NFS xattr
   # regression present from 6.12.44 onward (https://bbs.archlinux.org/viewtopic.php?id=307804).
