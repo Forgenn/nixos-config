@@ -1,4 +1,4 @@
-# Evaluates the flake for every host on each PR.
+# Evaluates the flake for every host except as-pm on each PR.
 #
 # Evaluate, don't build. Every overlay in this repo is commented out
 # (hosts/as-pm/overlays.nix -- "Not using overlays currently"), so the fleet is
@@ -7,7 +7,7 @@
 # what cache.nixos.org already is. What a bad flake.lock bump actually breaks
 # is evaluation -- a removed module option, a renamed package, a changed
 # default -- and that needs no realised closure. Eval is cheap enough to cover
-# all seven hosts rather than a sample.
+# every host that has a complete config rather than a sample.
 #
 # Design: Forgenn/gitops-cluster docs/plans/2026-09-20-fleet-update-automation.md
 name: validate
@@ -24,26 +24,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # flake-check evaluates every nixosConfiguration, so it inherits as-pm's
-  # missing bootloader and cannot pass until that is configured. Non-blocking
-  # until then; drop continue-on-error once `eval (as-pm)` goes green.
-  flake-check:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      - run: nix flake check --no-build
+  # flake-check was removed 2026-12-28: it ran `nix flake check --no-build`
+  # over every nixosConfiguration, which (a) inherited as-pm's missing
+  # bootloader and (b) tripped runner-side "path ... is not valid" errors on
+  # dubois/hatsum (seen identically on PRs #26 and #27) -- so it was red on
+  # every PR while continue-on-error'd, i.e. zero signal. The per-host eval
+  # jobs below are the real gate. Re-add only once both causes are gone.
 
   eval:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     # A non-blocking host still runs and still shows red in the checks list --
-    # it just does not gate the merge. The point is that the breakage stays
-    # visible and the list shrinks, rather than being hidden behind a skip.
+    # it just does not gate the merge. No host uses this today (as-pm left
+    # the matrix 2026-12-28, see below); the switch stays so a future host
+    # can opt out without re-architecting the job.
     continue-on-error: ${{ !matrix.blocking }}
     strategy:
       fail-fast: false
@@ -59,12 +53,14 @@ jobs:
           - { host: cuno, blocking: true }
           - { host: katsuragi, blocking: true }
           - { host: t440, blocking: true }
-          # as-pm configures no bootloader anywhere, so evaluation asserts
-          # "You must set boot.loader.grub.devices". Knowingly left as-is by the
-          # operator (2026-09-20); guessing a bootloader is how a machine
-          # becomes unbootable. Non-blocking so it does not gate every PR, but
-          # still run so the day it is fixed, it starts passing on its own.
-          - { host: as-pm, blocking: false }
+          # as-pm (work laptop) configures no bootloader anywhere, so
+          # evaluation asserts "You must set boot.loader.grub.devices" and
+          # fails on every run. Operator decision 2026-12-28: dropped from
+          # the matrix entirely rather than running red forever -- a red
+          # check, even a non-blocking one, makes merge tooling refuse the
+          # head and makes humans distrust the whole list. Re-add as
+          # { host: as-pm, blocking: true } the day it gets a bootloader
+          # (systemd-boot on its existing ESP would match the fleet).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -117,7 +113,16 @@ jobs:
           exit $status
 
       - name: Publish the fetch list to the PR
-        if: github.event_name == 'pull_request'
+        # The fetch list is review material for the dependency-update review
+        # (its review.py joins every comment with the nix-dry-run:HOST marker
+        # and feeds it to the reviewer that vets Renovate's bumps). Posting it
+        # on every PR was 60 kB of noise no consumer reads -- config PRs do
+        # not move nixpkgs paths. Gate it to dependency bumps only: Renovate
+        # PRs, or anything with "bump" in the title.
+        if: >-
+          github.event_name == 'pull_request' &&
+          (github.event.pull_request.user.login == 'renovate[bot]' ||
+           contains(github.event.pull_request.title, 'bump'))
         env:
           GH_TOKEN: ${{ github.token }}
           HOST: ${{ matrix.host }}
